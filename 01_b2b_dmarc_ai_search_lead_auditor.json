@@ -1,0 +1,240 @@
+{
+  "name": "B2B Lead Audit: Bulk DMARC, SPF & AI-Search (/llms.txt) Opportunity Scorer",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## B2B DMARC & AI-Search Lead Auditor (Zero-Proxy)\n\n**What it does:** Reads prospect domains from Google Sheets, audits email deliverability (MX/SPF/DMARC), `/llms.txt`, JSON-LD schema, and lead-capture leaks via SitePulse Apify APIs, filters high-intent leads (`opportunity_score >= 60`), and prepares ready-to-review briefs.\n\n### 2-Minute Setup\n1. Set `APIFY_TOKEN` in your n8n environment variables (get a free token at https://apify.com/sitepulsedigital).\n2. Set `GOOGLE_SHEET_ID` to a sheet with a `domain` column.\n3. Connect your Slack or Email node to receive daily hot-lead digests.\n\n**Free live single-domain checker:** https://sitepulsedigital.com/tools/dmarc-checker.html\n**Full White-Label Agency Kit (Python + n8n + HTML Reports):** https://sitepulsedigital.gumroad.com/l/ai-lead-audit-kit",
+        "height": 340,
+        "width": 440,
+        "color": 5
+      },
+      "id": "sticky-setup-01",
+      "name": "Sticky Note — Setup Guide",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [120, 40]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "daysInterval": 1,
+              "triggerAtHour": 9
+            }
+          ]
+        }
+      },
+      "id": "trigger-daily-01",
+      "name": "Daily 9AM Schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [160, 440]
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": "={{ $env.GOOGLE_SHEET_ID }}",
+        "sheetName": "Prospects"
+      },
+      "id": "sheets-read-01",
+      "name": "Read Prospect Domains",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [400, 440]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apify.com/v2/acts/sitepulsedigital~sitepulse-revenue-ai-auditor/run-sync-get-dataset-items",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.APIFY_TOKEN }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ domains: $items().map(i => i.json.domain).filter(Boolean).slice(0, 50), maxConcurrency: 5, checkContactPages: true, includePitchAngles: true }) }}",
+        "options": {
+          "timeout": 120000
+        }
+      },
+      "id": "apify-revenue-audit-01",
+      "name": "Run SitePulse 7-in-1 Auditor (Apify)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [660, 440]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "cond-opp-score",
+              "leftValue": "={{ Number($json.agency_opportunity_score || 0) }}",
+              "rightValue": 60,
+              "operator": {
+                "type": "number",
+                "operation": "gte"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "filter-hot-01",
+      "name": "Filter Hot Leads (Opp >= 60)",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [920, 440]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apify.com/v2/acts/sitepulsedigital~bulk-email-deliverability-dmarc-guard/run-sync-get-dataset-items",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.APIFY_TOKEN }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ domains: [$json.domain], maxConcurrency: 2 }) }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "apify-dmarc-deep-01",
+      "name": "Verify Deep SPF/DKIM/DMARC (Apify)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1180, 380]
+    },
+    {
+      "parameters": {
+        "jsCode": "return items.map((item) => {\n  const d = item.json;\n  const domain = d.domain || 'unknown';\n  const grade = d.deliverability_grade || d.grade || 'CHECK';\n  const spfLookups = d.spf_dns_lookups ?? 'n/a';\n  const dmarcPolicy = d.dmarc_policy || 'missing';\n  const summary = `Domain: ${domain} | Grade: ${grade} | DMARC: ${dmarcPolicy} | SPF Lookups: ${spfLookups}`;\n  return {\n    json: {\n      domain,\n      grade,\n      dmarc_policy: dmarcPolicy,\n      spf_dns_lookups: spfLookups,\n      slack_summary: summary,\n      recommended_fix_record: d.recommended_dmarc_record || `v=DMARC1; p=quarantine; rua=mailto:dmarc@${domain}; pct=100;`\n    }\n  };\n});"
+      },
+      "id": "format-brief-01",
+      "name": "Format Agency Lead Brief",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1440, 380]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "channel": "={{ $env.SLACK_LEADS_CHANNEL || '#b2b-leads' }}",
+        "text": "={{ 'New Verified Hot Lead:\\n' + $json.slack_summary + '\\nSuggested DMARC Fix: `' + $json.recommended_fix_record + '`' }}"
+      },
+      "id": "slack-notify-01",
+      "name": "Send Hot Lead Digest to Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [1700, 380]
+    }
+  ],
+  "connections": {
+    "Daily 9AM Schedule": {
+      "main": [
+        [
+          {
+            "node": "Read Prospect Domains",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Prospect Domains": {
+      "main": [
+        [
+          {
+            "node": "Run SitePulse 7-in-1 Auditor (Apify)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run SitePulse 7-in-1 Auditor (Apify)": {
+      "main": [
+        [
+          {
+            "node": "Filter Hot Leads (Opp >= 60)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter Hot Leads (Opp >= 60)": {
+      "main": [
+        [
+          {
+            "node": "Verify Deep SPF/DKIM/DMARC (Apify)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Verify Deep SPF/DKIM/DMARC (Apify)": {
+      "main": [
+        [
+          {
+            "node": "Format Agency Lead Brief",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Agency Lead Brief": {
+      "main": [
+        [
+          {
+            "node": "Send Hot Lead Digest to Slack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": [
+    { "name": "Lead Generation" },
+    { "name": "Email Deliverability" },
+    { "name": "Apify" },
+    { "name": "SEO" }
+  ]
+}

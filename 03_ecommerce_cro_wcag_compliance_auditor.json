@@ -1,0 +1,270 @@
+{
+  "name": "Ecommerce Store CRO Stack & WCAG 2.2 AA / ADA Risk Audit Pipeline",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Ecommerce CRO & WCAG 2.2 AA Compliance Pipeline\n\n**What it does:** Triggered via webhook (or manual test) with a store domain/URL, runs SitePulse's zero-proxy Shopify/WooCommerce CRO auditor AND WCAG 2.2 AA / ADA Title III compliance auditor in parallel, computes combined revenue-leak & lawsuit-risk priority, and routes high-priority alerts to Slack or Email.\n\n### 2-Minute Setup\n1. Set `APIFY_TOKEN` in your n8n environment variables (https://apify.com/sitepulsedigital).\n2. POST `{ \"domain\": \"allbirds.com\", \"url\": \"https://allbirds.com\" }` to the Webhook URL.\n3. Connect Slack or Email to alert your agency or ecommerce ops team.\n\n**Free Browser Tools & Audits:** https://sitepulsedigital.com\n**Agency Automation Kit (USD $49):** https://sitepulsedigital.gumroad.com/l/ai-lead-audit-kit",
+        "height": 330,
+        "width": 440,
+        "color": 6
+      },
+      "id": "sticky-setup-03",
+      "name": "Sticky Note — Setup Guide",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [120, 40]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "sitepulse-store-audit",
+        "responseMode": "onReceived"
+      },
+      "id": "webhook-trigger-03",
+      "name": "Receive Store Audit Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [160, 440]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "assign-domain",
+              "name": "domain",
+              "value": "={{ ($json.body && $json.body.domain) || $json.domain || 'allbirds.com' }}",
+              "type": "string"
+            },
+            {
+              "id": "assign-url",
+              "name": "url",
+              "value": "={{ ($json.body && $json.body.url) || ('https://' + (($json.body && $json.body.domain) || $json.domain || 'allbirds.com')) }}",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "id": "normalize-input-03",
+      "name": "Normalize Store Target",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [420, 440]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apify.com/v2/acts/sitepulsedigital~ecommerce-store-conversion-cro-auditor/run-sync-get-dataset-items",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.APIFY_TOKEN }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ domains: [$json.domain], maxConcurrency: 2 }) }}",
+        "options": {
+          "timeout": 90000
+        }
+      },
+      "id": "apify-cro-03",
+      "name": "Run Ecommerce CRO Auditor (Apify)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [700, 340]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apify.com/v2/acts/sitepulsedigital~wcag-ada-accessibility-compliance-auditor/run-sync-get-dataset-items",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.APIFY_TOKEN }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ urls: [$json.url], maxConcurrency: 2 }) }}",
+        "options": {
+          "timeout": 90000
+        }
+      },
+      "id": "apify-wcag-03",
+      "name": "Run WCAG 2.2 AA Auditor (Apify)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [700, 560]
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combineBy": "combineByPosition"
+      },
+      "id": "merge-audit-03",
+      "name": "Combine CRO + WCAG Results",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [980, 440]
+    },
+    {
+      "parameters": {
+        "jsCode": "return items.map((item) => {\n  const d = item.json || {};\n  const croScore = Number(d.cro_score ?? 100);\n  const wcagScore = Number(d.wcag_compliance_score ?? 100);\n  const adaRisk = String(d.ada_lawsuit_risk || 'LOW').toUpperCase();\n  const priority = (adaRisk === 'CRITICAL' || adaRisk === 'HIGH' || croScore < 65) ? 'HIGH_PRIORITY' : 'MONITOR';\n  return {\n    json: {\n      domain: d.domain || d.url || 'unknown',\n      cro_score: croScore,\n      wcag_score: wcagScore,\n      ada_lawsuit_risk: adaRisk,\n      priority,\n      summary: `Store: ${d.domain || d.url} | CRO: ${croScore}/100 | WCAG 2.2: ${wcagScore}/100 | ADA Risk: ${adaRisk}`\n    }\n  };\n});"
+      },
+      "id": "score-risk-03",
+      "name": "Score Combined CRO & ADA Priority",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1240, 440]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "id": "cond-high-priority",
+              "leftValue": "={{ $json.priority }}",
+              "rightValue": "HIGH_PRIORITY",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "if-priority-03",
+      "name": "Is High-Priority Fix Needed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1500, 440]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "channel": "={{ $env.SLACK_ECOM_CHANNEL || '#ecom-audits' }}",
+        "text": "={{ ':rotating_light: *High-Priority Store Audit Alert*\\n' + $json.summary }}"
+      },
+      "id": "slack-alert-03",
+      "name": "Alert Ecommerce Ops on Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [1760, 380]
+    }
+  ],
+  "connections": {
+    "Receive Store Audit Webhook": {
+      "main": [
+        [
+          {
+            "node": "Normalize Store Target",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Store Target": {
+      "main": [
+        [
+          {
+            "node": "Run Ecommerce CRO Auditor (Apify)",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Run WCAG 2.2 AA Auditor (Apify)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run Ecommerce CRO Auditor (Apify)": {
+      "main": [
+        [
+          {
+            "node": "Combine CRO + WCAG Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run WCAG 2.2 AA Auditor (Apify)": {
+      "main": [
+        [
+          {
+            "node": "Combine CRO + WCAG Results",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Combine CRO + WCAG Results": {
+      "main": [
+        [
+          {
+            "node": "Score Combined CRO & ADA Priority",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Score Combined CRO & ADA Priority": {
+      "main": [
+        [
+          {
+            "node": "Is High-Priority Fix Needed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is High-Priority Fix Needed?": {
+      "main": [
+        [
+          {
+            "node": "Alert Ecommerce Ops on Slack",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": [
+    { "name": "Ecommerce" },
+    { "name": "Shopify" },
+    { "name": "Accessibility" },
+    { "name": "Apify" }
+  ]
+}

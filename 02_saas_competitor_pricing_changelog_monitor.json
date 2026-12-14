@@ -1,0 +1,241 @@
+{
+  "name": "SaaS Competitor Intelligence: Automated Pricing Tier & Changelog Change Tracker",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## SaaS Competitor Pricing & Changelog Monitor\n\n**What it does:** Automatically checks competitor SaaS pricing pages and product changelogs every Monday morning using zero-proxy Apify APIs, computes deterministic SHA-256 change hashes, detects new AI feature launches or tier price shifts, and posts a crisp digest to Slack.\n\n### 2-Minute Setup\n1. Set `APIFY_TOKEN` in your n8n environment variables (get yours at https://apify.com/sitepulsedigital).\n2. Edit the **Configure Competitor Targets** node with your competitors' pricing & changelog URLs.\n3. Connect your Slack credential to post weekly intelligence digests.\n\n**Explore all 15 SitePulse APIs & MCP tools:** https://apify.com/sitepulsedigital\n**SitePulse Digital:** https://sitepulsedigital.com",
+        "height": 330,
+        "width": 440,
+        "color": 4
+      },
+      "id": "sticky-setup-02",
+      "name": "Sticky Note — Setup Guide",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [120, 40]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "weeksInterval": 1,
+              "triggerAtDay": [1],
+              "triggerAtHour": 8
+            }
+          ]
+        }
+      },
+      "id": "trigger-weekly-02",
+      "name": "Weekly Monday 8AM Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [160, 440]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "assign-pricing-urls",
+              "name": "pricing_urls",
+              "value": "={{ ['https://stripe.com/pricing', 'https://linear.app/pricing'] }}",
+              "type": "array"
+            },
+            {
+              "id": "assign-changelog-urls",
+              "name": "changelog_urls",
+              "value": "={{ ['https://linear.app/changelog', 'https://vercel.com/changelog'] }}",
+              "type": "array"
+            }
+          ]
+        }
+      },
+      "id": "set-targets-02",
+      "name": "Configure Competitor Targets",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [420, 440]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apify.com/v2/acts/sitepulsedigital~saas-pricing-tier-monitor/run-sync-get-dataset-items",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.APIFY_TOKEN }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ urls: $json.pricing_urls, maxConcurrency: 3 }) }}",
+        "options": {
+          "timeout": 90000
+        }
+      },
+      "id": "apify-pricing-02",
+      "name": "Monitor SaaS Pricing Tiers (Apify)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [700, 340]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.apify.com/v2/acts/sitepulsedigital~saas-changelog-feature-monitor/run-sync-get-dataset-items",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.APIFY_TOKEN }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ urls: $json.changelog_urls, maxEntries: 5, maxConcurrency: 3 }) }}",
+        "options": {
+          "timeout": 90000
+        }
+      },
+      "id": "apify-changelog-02",
+      "name": "Monitor Product Changelogs (Apify)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [700, 560]
+    },
+    {
+      "parameters": {
+        "mode": "append"
+      },
+      "id": "merge-intel-02",
+      "name": "Merge Pricing & Changelog Feeds",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [980, 440]
+    },
+    {
+      "parameters": {
+        "jsCode": "const lines = [];\nfor (const item of items) {\n  const d = item.json || {};\n  if (d.tiers || d.pricing_hash) {\n    const url = d.url || d.final_url || 'unknown';\n    const tierCount = Array.isArray(d.tiers) ? d.tiers.length : (d.tier_count || 0);\n    const hash = (d.pricing_hash || d.snapshot_hash || '').slice(0, 12);\n    lines.push(`[PRICING] ${url} — ${tierCount} tiers detected (hash: ${hash || 'n/a'})`);\n  } else if (d.entries || d.changelog_hash) {\n    const url = d.changelog_url || d.url || 'unknown';\n    const latest = (Array.isArray(d.entries) && d.entries[0]) ? d.entries[0].title : 'No new entry';\n    const hash = (d.changelog_hash || d.snapshot_hash || '').slice(0, 12);\n    lines.push(`[CHANGELOG] ${url} — Latest: ${latest} (hash: ${hash || 'n/a'})`);\n  }\n}\nreturn [{ json: { item_count: lines.length, digest_markdown: lines.join('\\n') } }];"
+      },
+      "id": "build-digest-02",
+      "name": "Build Executive Intel Digest",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1240, 440]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "channel": "={{ $env.SLACK_COMPETITOR_CHANNEL || '#competitor-intel' }}",
+        "text": "={{ '*Weekly SaaS Competitor Intelligence Digest*\\n' + $json.digest_markdown }}"
+      },
+      "id": "slack-digest-02",
+      "name": "Post Weekly Intel to Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [1500, 440]
+    }
+  ],
+  "connections": {
+    "Weekly Monday 8AM Trigger": {
+      "main": [
+        [
+          {
+            "node": "Configure Competitor Targets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Configure Competitor Targets": {
+      "main": [
+        [
+          {
+            "node": "Monitor SaaS Pricing Tiers (Apify)",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Monitor Product Changelogs (Apify)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Monitor SaaS Pricing Tiers (Apify)": {
+      "main": [
+        [
+          {
+            "node": "Merge Pricing & Changelog Feeds",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Monitor Product Changelogs (Apify)": {
+      "main": [
+        [
+          {
+            "node": "Merge Pricing & Changelog Feeds",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Merge Pricing & Changelog Feeds": {
+      "main": [
+        [
+          {
+            "node": "Build Executive Intel Digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Executive Intel Digest": {
+      "main": [
+        [
+          {
+            "node": "Post Weekly Intel to Slack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": [
+    { "name": "Competitive Intelligence" },
+    { "name": "SaaS" },
+    { "name": "Apify" },
+    { "name": "Product Management" }
+  ]
+}
